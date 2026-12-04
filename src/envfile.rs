@@ -24,6 +24,7 @@ pub fn is_age_encrypted_file(path_str: &str, data: &[u8]) -> bool {
 enum CandidateIdentity {
     X25519(age::x25519::Identity),
     Ssh(age::ssh::Identity),
+    PQ(age::pq::Identity),
 }
 
 impl CandidateIdentity {
@@ -31,6 +32,7 @@ impl CandidateIdentity {
         match self {
             Self::X25519(id) => id,
             Self::Ssh(id) => id,
+            Self::PQ(id) => id,
         }
     }
 }
@@ -78,17 +80,21 @@ fn extract_identities_from_file(path: &Path) -> Vec<CandidateIdentity> {
     };
 
     // Check for age identity file (x25519)
-    let mut x25519_identities = Vec::new();
+    let mut age_identities = Vec::new();
     for line in content.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("AGE-SECRET-KEY-1")
+        if trimmed.starts_with("AGE-SECRET-KEY-PQ-1")
+            && let Ok(id) = trimmed.parse::<age::pq::Identity>()
+        {
+            age_identities.push(CandidateIdentity::PQ(id));
+        } else if trimmed.starts_with("AGE-SECRET-KEY-1")
             && let Ok(id) = trimmed.parse::<age::x25519::Identity>()
         {
-            x25519_identities.push(CandidateIdentity::X25519(id));
+            age_identities.push(CandidateIdentity::X25519(id));
         }
     }
-    if !x25519_identities.is_empty() {
-        return x25519_identities;
+    if !age_identities.is_empty() {
+        return age_identities;
     }
 
     // Check for SSH private key
@@ -172,7 +178,20 @@ pub fn decrypt_envfile_payload(
         && !val.is_empty()
     {
         let trimmed = val.trim();
-        if trimmed.starts_with("AGE-SECRET-KEY-1") {
+        if trimmed.starts_with("AGE-SECRET-KEY-PQ-1") {
+            // A single literal age identity string
+            if let Ok(id) = trimmed.parse::<age::pq::Identity>() {
+                let candidate = CandidateIdentity::PQ(id);
+                if let Some(decrypted) = try_decrypt(payload, &candidate) {
+                    return Ok(decrypted);
+                }
+            }
+            // Decryption failed with the literal identity
+            return Err(SettingSpecError::DecryptionFailed(
+                profile.to_string(),
+                file_name.to_string(),
+            ));
+        } else if trimmed.starts_with("AGE-SECRET-KEY-1") {
             // A single literal age identity string
             if let Ok(id) = trimmed.parse::<age::x25519::Identity>() {
                 let candidate = CandidateIdentity::X25519(id);

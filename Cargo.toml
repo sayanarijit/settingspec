@@ -39,7 +39,7 @@ serde_json = "1.0"
 serde_yaml = "0.9"
 indexmap = { version = "2", features = ["serde"] }
 dotenvy = "0.15.7"
-age = { version = "0.12.1", features = ["armor", "ssh"] }
+age = { version = "0.13", features = ["armor", "ssh"] }
 ctrlc = "3.5.2"
 
 [dev-dependencies]

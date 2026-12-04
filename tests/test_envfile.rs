@@ -931,3 +931,650 @@ secret._.default.env = "MY_SECRET"
             .assert(predicate::str::contains("secret = \"super_secret_value\""));
     }
 }
+
+#[test]
+fn test_age_pq_decryption_with_env_var_literal_key() {
+    use age::secrecy::ExposeSecret;
+
+    let key = age::pq::Identity::generate();
+    let pubkey = key.to_public();
+    let key_str = key.to_string();
+    let secret = key_str.expose_secret();
+
+    let encrypted = age::encrypt(&pubkey, b"PQ_SECRET=pq_decrypted_value_123\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+profile.options = ["dev"]
+profile.default = "dev"
+envfile.default = ".env.age"
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+
+    temp.child(".env.age").write_binary(&encrypted).unwrap();
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env("SETTINGSPEC_DECRYPTION_KEY", secret)
+        .arg("export")
+        .assert()
+        .success();
+
+    temp.child("settings.toml")
+        .assert(predicate::str::contains("secret = \"pq_decrypted_value_123\""));
+}
+
+#[test]
+fn test_age_pq_decryption_with_env_var_path() {
+    use age::secrecy::ExposeSecret;
+
+    let key = age::pq::Identity::generate();
+    let pubkey = key.to_public();
+    let key_str = key.to_string();
+    let secret = key_str.expose_secret();
+
+    let encrypted = age::encrypt(&pubkey, b"PQ_SECRET=from_pq_env_path\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+profile.options = ["dev"]
+profile.default = "dev"
+envfile.default = ".env.age"
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+
+    temp.child(".env.age").write_binary(&encrypted).unwrap();
+    let key_file = temp.child("pq_key.txt");
+    key_file.write_str(secret).unwrap();
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env(
+            "SETTINGSPEC_DECRYPTION_KEY",
+            key_file.path().to_str().unwrap(),
+        )
+        .arg("export")
+        .assert()
+        .success();
+
+    temp.child("settings.toml")
+        .assert(predicate::str::contains("secret = \"from_pq_env_path\""));
+}
+
+#[test]
+fn test_age_pq_decryption_with_env_var_colon_delimited_paths() {
+    use age::secrecy::ExposeSecret;
+
+    let key = age::pq::Identity::generate();
+    let pubkey = key.to_public();
+    let key_str = key.to_string();
+    let secret = key_str.expose_secret();
+
+    let encrypted = age::encrypt(&pubkey, b"PQ_SECRET=pq_colon_path_resolved\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+envfile.default = ".env.age"
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+
+    temp.child(".env.age").write_binary(&encrypted).unwrap();
+    let keys_dir = temp.child("keys_dir");
+    keys_dir.create_dir_all().unwrap();
+    keys_dir.child("pq_key.txt").write_str(secret).unwrap();
+
+    let non_existent = temp.path().join("non_existent_path");
+    let colon_env = format!("{}:{}", non_existent.display(), keys_dir.path().display());
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env("SETTINGSPEC_DECRYPTION_KEY", colon_env)
+        .arg("export")
+        .assert()
+        .success();
+
+    temp.child("settings.toml").assert(predicate::str::contains(
+        "secret = \"pq_colon_path_resolved\"",
+    ));
+}
+
+#[test]
+fn test_age_pq_decryption_fallback_to_key_path_single_file() {
+    use age::secrecy::ExposeSecret;
+
+    let key = age::pq::Identity::generate();
+    let pubkey = key.to_public();
+    let key_str = key.to_string();
+    let secret = key_str.expose_secret();
+
+    let encrypted = age::encrypt(&pubkey, b"PQ_SECRET=pq_single_file_fallback\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("pq_key.txt").write_str(secret).unwrap();
+
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+envfile.default = ".env.age"
+decryption.key.path = "pq_key.txt"
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+
+    temp.child(".env.age").write_binary(&encrypted).unwrap();
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env_remove("SETTINGSPEC_DECRYPTION_KEY")
+        .arg("export")
+        .assert()
+        .success();
+
+    temp.child("settings.toml").assert(predicate::str::contains(
+        "secret = \"pq_single_file_fallback\"",
+    ));
+}
+
+#[test]
+fn test_age_pq_decryption_fallback_to_key_path_directory_recursive() {
+    use age::secrecy::ExposeSecret;
+
+    let key = age::pq::Identity::generate();
+    let pubkey = key.to_public();
+    let key_str = key.to_string();
+    let secret = key_str.expose_secret();
+
+    let encrypted = age::encrypt(&pubkey, b"PQ_SECRET=pq_nested_dir_secret\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    let sub = temp.child("keys").child("sub").child("deeper");
+    sub.create_dir_all().unwrap();
+    sub.child("pq_identities.txt")
+        .write_str(&format!("# post-quantum identity\n{}\n", secret))
+        .unwrap();
+
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+envfile.default = ".env.age"
+decryption.key.path = "keys"
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+
+    temp.child(".env.age").write_binary(&encrypted).unwrap();
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env_remove("SETTINGSPEC_DECRYPTION_KEY")
+        .arg("export")
+        .assert()
+        .success();
+
+    temp.child("settings.toml")
+        .assert(predicate::str::contains("secret = \"pq_nested_dir_secret\""));
+}
+
+#[test]
+fn test_age_pq_decryption_fallback_to_key_path_array() {
+    use age::secrecy::ExposeSecret;
+
+    let key = age::pq::Identity::generate();
+    let pubkey = key.to_public();
+    let key_str = key.to_string();
+    let secret = key_str.expose_secret();
+
+    let encrypted = age::encrypt(&pubkey, b"PQ_SECRET=pq_array_fallback_success\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("actual_pq_key.txt").write_str(secret).unwrap();
+
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+envfile.default = ".env.age"
+decryption.key.path = ["nonexistent_key.txt", "actual_pq_key.txt"]
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+
+    temp.child(".env.age").write_binary(&encrypted).unwrap();
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env_remove("SETTINGSPEC_DECRYPTION_KEY")
+        .arg("export")
+        .assert()
+        .success();
+
+    temp.child("settings.toml").assert(predicate::str::contains(
+        "secret = \"pq_array_fallback_success\"",
+    ));
+}
+
+#[test]
+fn test_age_pq_decryption_armored_and_header_detection() {
+    use age::secrecy::ExposeSecret;
+
+    let key = age::pq::Identity::generate();
+    let pubkey = key.to_public();
+    let key_str = key.to_string();
+    let secret = key_str.expose_secret();
+
+    let armored = age::encrypt_and_armor(&pubkey, b"PQ_SECRET=pq_armored_detected\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+envfile.default = ".env"
+decryption.key.path = "pq_key.txt"
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+
+    temp.child("pq_key.txt").write_str(secret).unwrap();
+    temp.child(".env").write_str(&armored).unwrap();
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env_remove("SETTINGSPEC_DECRYPTION_KEY")
+        .arg("export")
+        .assert()
+        .success();
+
+    temp.child("settings.toml")
+        .assert(predicate::str::contains("secret = \"pq_armored_detected\""));
+}
+
+#[test]
+fn test_age_pq_decryption_stdin() {
+    use age::secrecy::ExposeSecret;
+
+    let key = age::pq::Identity::generate();
+    let pubkey = key.to_public();
+    let key_str = key.to_string();
+    let secret = key_str.expose_secret();
+
+    let encrypted = age::encrypt(&pubkey, b"STDIN_PQ_SECRET=from_stdin_pq_age\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+profile.options = ["prod"]
+profile.default = "prod"
+envfile.prod = "-"
+
+[settings]
+secret._.default.env = "STDIN_PQ_SECRET"
+"#,
+        )
+        .unwrap();
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env("SETTINGSPEC_DECRYPTION_KEY", secret)
+        .write_stdin(encrypted)
+        .arg("export")
+        .assert()
+        .success();
+
+    temp.child("settings.toml")
+        .assert(predicate::str::contains("secret = \"from_stdin_pq_age\""));
+}
+
+#[test]
+fn test_age_pq_decryption_env_var_precedence_over_key_path() {
+    use age::secrecy::ExposeSecret;
+
+    let valid_key = age::pq::Identity::generate();
+    let pubkey = valid_key.to_public();
+    let valid_key_str = valid_key.to_string();
+    let valid_secret = valid_key_str.expose_secret();
+
+    let other_key = age::pq::Identity::generate();
+    let other_key_str = other_key.to_string();
+    let other_secret = other_key_str.expose_secret();
+
+    let encrypted = age::encrypt(&pubkey, b"PQ_SECRET=value\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("valid_pq_key.txt")
+        .write_str(valid_secret)
+        .unwrap();
+
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+envfile.default = ".env.age"
+decryption.key.path = "valid_pq_key.txt"
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+
+    temp.child(".env.age").write_binary(&encrypted).unwrap();
+
+    // When SETTINGSPEC_DECRYPTION_KEY is set to wrong PQ key, fallback path is NOT consulted
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env("SETTINGSPEC_DECRYPTION_KEY", other_secret)
+        .arg("check")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Failed to decrypt age-encrypted environment file '.env.age' for profile 'default'",
+        ));
+}
+
+#[test]
+fn test_age_pq_decryption_empty_env_var_falls_back_to_key_path() {
+    use age::secrecy::ExposeSecret;
+
+    let key = age::pq::Identity::generate();
+    let pubkey = key.to_public();
+    let key_str = key.to_string();
+    let secret = key_str.expose_secret();
+
+    let encrypted = age::encrypt(&pubkey, b"PQ_SECRET=pq_fallback_on_empty\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("valid_pq_key.txt").write_str(secret).unwrap();
+
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+envfile.default = ".env.age"
+decryption.key.path = "valid_pq_key.txt"
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+
+    temp.child(".env.age").write_binary(&encrypted).unwrap();
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env("SETTINGSPEC_DECRYPTION_KEY", "")
+        .arg("export")
+        .assert()
+        .success();
+
+    temp.child("settings.toml")
+        .assert(predicate::str::contains("secret = \"pq_fallback_on_empty\""));
+}
+
+#[test]
+fn test_check_validates_age_pq_decryption_for_active_profile() {
+    use age::secrecy::ExposeSecret;
+
+    let key = age::pq::Identity::generate();
+    let pubkey = key.to_public();
+    let key_str = key.to_string();
+    let secret = key_str.expose_secret();
+
+    let encrypted = age::encrypt(&pubkey, b"STAGE_PQ_VAR=ok\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+profile.options = ["dev", "stage"]
+profile.default = "stage"
+envfile.stage = ".env.stage.age"
+decryption.key.path = "pq_key.txt"
+
+[settings]
+key._.default.env = "STAGE_PQ_VAR"
+"#,
+        )
+        .unwrap();
+
+    temp.child(".env.stage.age")
+        .write_binary(&encrypted)
+        .unwrap();
+    temp.child("pq_key.txt").write_str(secret).unwrap();
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env_remove("SETTINGSPEC_DECRYPTION_KEY")
+        .arg("check")
+        .assert()
+        .success();
+}
+
+#[test]
+fn test_age_pq_decryption_mixed_identities_in_single_file() {
+    use age::secrecy::ExposeSecret;
+
+    #[allow(deprecated)]
+    let x25519_key = age::x25519::Identity::generate();
+    let x25519_str = x25519_key.to_string();
+
+    let pq_key = age::pq::Identity::generate();
+    let pq_pubkey = pq_key.to_public();
+    let pq_str = pq_key.to_string();
+
+    let encrypted = age::encrypt(&pq_pubkey, b"PQ_SECRET=mixed_file_resolved\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("identities.txt")
+        .write_str(&format!(
+            "# comment\n{}\n{}\n",
+            x25519_str.expose_secret(),
+            pq_str.expose_secret()
+        ))
+        .unwrap();
+
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+envfile.default = ".env.age"
+decryption.key.path = "identities.txt"
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+
+    temp.child(".env.age").write_binary(&encrypted).unwrap();
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env_remove("SETTINGSPEC_DECRYPTION_KEY")
+        .arg("export")
+        .assert()
+        .success();
+
+    temp.child("settings.toml")
+        .assert(predicate::str::contains("secret = \"mixed_file_resolved\""));
+}
+
+#[test]
+fn test_age_pq_decryption_invalid_literal_key_fails() {
+    use age::secrecy::ExposeSecret;
+
+    let key = age::pq::Identity::generate();
+    let pubkey = key.to_public();
+    let valid_key_str = key.to_string();
+    let encrypted = age::encrypt(&pubkey, b"PQ_SECRET=value\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("valid_pq_key.txt")
+        .write_str(valid_key_str.expose_secret())
+        .unwrap();
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+envfile.default = ".env.age"
+decryption.key.path = "valid_pq_key.txt"
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+    temp.child(".env.age").write_binary(&encrypted).unwrap();
+
+    // Malformed PQ literal identity must fail and NOT fall back to decryption.key.path
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env("SETTINGSPEC_DECRYPTION_KEY", "AGE-SECRET-KEY-PQ-1INVALID")
+        .arg("check")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Failed to decrypt age-encrypted environment file '.env.age' for profile 'default'",
+        ));
+}
+
+#[test]
+fn test_age_pq_decryption_custom_env_var_name() {
+    use age::secrecy::ExposeSecret;
+
+    let key = age::pq::Identity::generate();
+    let pubkey = key.to_public();
+    let key_str = key.to_string();
+    let secret = key_str.expose_secret();
+
+    let encrypted = age::encrypt(&pubkey, b"PQ_SECRET=custom_env_var_value\n").unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+envfile.default = ".env.age"
+decryption.key.env = "CUSTOM_PQ_DECRYPTION_KEY"
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+    temp.child(".env.age").write_binary(&encrypted).unwrap();
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env_remove("SETTINGSPEC_DECRYPTION_KEY")
+        .env("CUSTOM_PQ_DECRYPTION_KEY", secret)
+        .arg("export")
+        .assert()
+        .success();
+
+    temp.child("settings.toml").assert(predicate::str::contains(
+        "secret = \"custom_env_var_value\"",
+    ));
+}
+
+#[test]
+fn test_age_pq_decryption_multi_recipient() {
+    use age::secrecy::ExposeSecret;
+    use std::io::Write;
+
+    let pq_key_1 = age::pq::Identity::generate();
+    let pq_pubkey_1 = pq_key_1.to_public();
+
+    let pq_key_2 = age::pq::Identity::generate();
+    let pq_pubkey_2 = pq_key_2.to_public();
+    let pq_key_2_str = pq_key_2.to_string();
+    let pq_secret_2 = pq_key_2_str.expose_secret();
+
+    let recipients: Vec<&dyn age::Recipient> = vec![&pq_pubkey_1, &pq_pubkey_2];
+    let encryptor = age::Encryptor::with_recipients(recipients.into_iter()).unwrap();
+    let mut encrypted = Vec::new();
+    let mut writer = encryptor.wrap_output(&mut encrypted).unwrap();
+    writer
+        .write_all(b"PQ_SECRET=multi_recipient_pq\n")
+        .unwrap();
+    writer.finish().unwrap();
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("settingspec.toml")
+        .write_str(
+            r#"
+[spec]
+export.resolve = true
+envfile.default = ".env.age"
+
+[settings]
+secret._.default.env = "PQ_SECRET"
+"#,
+        )
+        .unwrap();
+    temp.child(".env.age").write_binary(&encrypted).unwrap();
+
+    let mut cmd = Command::cargo_bin("settingspec").unwrap();
+    cmd.current_dir(temp.path())
+        .env("SETTINGSPEC_DECRYPTION_KEY", pq_secret_2)
+        .arg("export")
+        .assert()
+        .success();
+
+    temp.child("settings.toml").assert(predicate::str::contains(
+        "secret = \"multi_recipient_pq\"",
+    ));
+}
